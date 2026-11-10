@@ -6911,11 +6911,15 @@ def cleanup_stale_exit_devices() -> None:
                 if name.startswith(pfx):
                     subprocess.run(["ip", "link", "delete", name], capture_output=True, timeout=3)
     for eid in range(DEFAULT_EXIT_COUNT + 8):
-        for _ in range(4):
-            r = subprocess.run(["ip", "rule", "del", "table", str(TABLE_BASE + eid)], capture_output=True, timeout=2)
-            if r.returncode != 0:
-                break
-        subprocess.run(["ip", "route", "flush", "table", str(TABLE_BASE + eid)], capture_output=True, timeout=2)
+        try:
+            for _ in range(4):
+                r = subprocess.run(["ip", "rule", "del", "table", str(TABLE_BASE + eid)], capture_output=True, timeout=2)
+                if r.returncode != 0:
+                    break
+            subprocess.run(["ip", "route", "flush", "table", str(TABLE_BASE + eid)], capture_output=True, timeout=2)
+        except (FileNotFoundError, OSError):
+            # 没有 ip 命令（如 macOS 开发机）时跳过清理。这里不吞异常会直接让服务起不来。
+            return
 
 
 def main() -> None:

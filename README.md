@@ -151,6 +151,10 @@ docker compose -f docker-compose.host.yml up -d --build
 
 Smart VPNGate is a high-performance, zero-dependency VPN proxy gateway built entirely using Python's standard library. It parses official VPNGate servers, benchmarks latency, and routes traffic through a built-in dual-protocol (HTTP/SOCKS5) proxy server.
 
+### ℹ️ Origin & Divergence
+
+This project is a fork of [baoweise-bot/aimili-vpngate](https://github.com/baoweise-bot/aimili-vpngate) (GPL-3.0, © baoweise), maintained independently by `zhuzhuyule`. Upstream commits and copyright notices remain in the git history. Key changes in this branch: 1–10 concurrent exits (each with a dedicated proxy port, TUN device, routing table and failover), a node-source fallback chain with OpenVPN config validation, a rebuilt dashboard, and Docker deployment. See the [architecture diagram](docs/architecture.svg).
+
 ### 🚀 One-Click Installation
 
 Run the corresponding command on your Linux VPS as root:
