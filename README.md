@@ -9,6 +9,18 @@ Bilingual: [中文](#中文) | [English](#english)
 
 Smart VPNGate 是一款基于官方 VPNGate 开放协议的高性能、零依赖 VPN 代理网关。它以纯 Python 标准库编写，内置美观响应式的管理网页，提供智能并发测速、多路由模式、出站代理网关、实时日志等强大功能。
 
+### ℹ️ 项目来源与本分支改动
+
+本项目 fork 自 [baoweise-bot/aimili-vpngate](https://github.com/baoweise-bot/aimili-vpngate)（GPL-3.0，© baoweise），由 `zhuzhuyule` 独立维护。上游原始提交与版权声明保留在 git 历史中，本分支在其之上做了如下重构：
+
+- **多出口架构**：1–10 个并发出口；每个出口独占一个代理端口（`7928+N`）、一个 TUN 设备（`svtunN`）和一张路由表（`100+N`），健康检查与故障切换逐出口独立，互不干扰
+- **项目独立化**：全量更名 Smart VPNGate（含旧装目录 / systemd 单元自动迁移），移除上游推广与社群内容，节点源默认值改为本仓库镜像
+- **节点源兜底链**：官方 API → GitHub Pages 镜像 → 本地缓存快照 → 仓库内置快照，并对 OpenVPN 配置做安全校验（拒绝 `script-security` / `up` 等可执行指令）
+- **管理面板**：出口状态与逐出口换节点 / 测速、国家多选过滤、住宅 / 机房 IP 过滤及降级兜底、网页直接修改代理鉴权
+- **部署与质量**：Dockerfile + bridge / host compose、单元测试 workflow、并发首连与连接软失败（连续 2 次才判死）
+
+![Smart VPNGate 多出口架构](docs/architecture.svg)
+
 ---
 
 ### 🚀 一键极速部署 (支持 Debian/Ubuntu/CentOS/Alpine 等 Linux 系统)

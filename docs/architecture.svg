@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" width="900" height="560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <rect width="900" height="560" fill="#ffffff"/>
+
+  <text x="450" y="30" text-anchor="middle" font-size="19" font-weight="700" fill="#1f2328">Smart VPNGate · 多出口架构</text>
+  <text x="450" y="50" text-anchor="middle" font-size="12" fill="#57606a">1–10 个并发出口，逐出口独立故障切换</text>
+
+  <!-- 客户端 -->
+  <rect x="60" y="72" width="780" height="62" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="80" y="95" font-size="12" font-weight="700" fill="#57606a">客户端</text>
+  <rect x="80" y="103" width="200" height="22" rx="5" fill="#ddf4ff" stroke="#0969da"/>
+  <text x="180" y="118" text-anchor="middle" font-size="11" fill="#0969da">Web 管理面板 :8787</text>
+  <rect x="300" y="103" width="270" height="22" rx="5" fill="#ddf4ff" stroke="#0969da"/>
+  <text x="435" y="118" text-anchor="middle" font-size="11" fill="#0969da">HTTP / SOCKS5 代理 :7928 … 7928+N-1</text>
+  <text x="600" y="118" font-size="11" fill="#57606a">每个端口 = 一个独立出口 IP</text>
+
+  <!-- 中央决策 -->
+  <rect x="270" y="162" width="360" height="66" rx="10" fill="#fff8c5" stroke="#9a6700"/>
+  <text x="450" y="186" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">PolicyEngine / ExitManager</text>
+  <text x="450" y="206" text-anchor="middle" font-size="11" fill="#57606a">共享节点池 · 选路策略 · 逐出口 failover</text>
+
+  <!-- 节点源 -->
+  <rect x="40" y="162" width="210" height="66" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="145" y="184" text-anchor="middle" font-size="12" font-weight="700" fill="#1f2328">节点源兜底链</text>
+  <text x="145" y="202" text-anchor="middle" font-size="10" fill="#57606a">官方 API → 镜像 → 本地缓存</text>
+  <text x="145" y="217" text-anchor="middle" font-size="10" fill="#57606a">→ 仓库内置快照</text>
+
+  <!-- 探测 -->
+  <rect x="650" y="162" width="210" height="66" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="755" y="184" text-anchor="middle" font-size="12" font-weight="700" fill="#1f2328">可用性探测</text>
+  <text x="755" y="202" text-anchor="middle" font-size="10" fill="#57606a">svtst* 临时隧道 · 并发 5</text>
+  <text x="755" y="217" text-anchor="middle" font-size="10" fill="#57606a">与出口设备 svtun* 隔离</text>
+
+  <!-- 连线 -->
+  <path d="M 250 195 L 270 195" stroke="#8c959f" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M 650 195 L 630 195" stroke="#8c959f" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M 180 134 L 180 150 L 360 150 L 360 162" stroke="#0969da" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M 435 134 L 435 150 L 500 150 L 500 162" stroke="#0969da" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+  <path d="M 450 228 L 450 262" stroke="#8c959f" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+
+  <text x="450" y="256" text-anchor="middle" font-size="11" fill="#57606a">每个出口独占：代理端口 / TUN 设备 / 路由表 / openvpn 进程</text>
+
+  <!-- 出口卡片 -->
+  <g>
+    <rect x="60" y="278" width="250" height="176" rx="10" fill="#dafbe1" stroke="#1a7f37"/>
+    <text x="185" y="302" text-anchor="middle" font-size="14" font-weight="700" fill="#1a7f37">出口 0</text>
+    <line x1="80" y1="312" x2="290" y2="312" stroke="#1a7f37" stroke-opacity="0.3"/>
+    <text x="80" y="334" font-size="12" fill="#1f2328">代理端口</text><text x="290" y="334" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">7928</text>
+    <text x="80" y="356" font-size="12" fill="#1f2328">TUN 设备</text><text x="290" y="356" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">svtun0</text>
+    <text x="80" y="378" font-size="12" fill="#1f2328">路由表</text><text x="290" y="378" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">100</text>
+    <text x="80" y="400" font-size="12" fill="#1f2328">openvpn</text><text x="290" y="400" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">× 1</text>
+    <rect x="80" y="414" width="210" height="26" rx="5" fill="#ffffff" stroke="#1a7f37" stroke-opacity="0.4"/>
+    <text x="185" y="431" text-anchor="middle" font-size="11" fill="#1a7f37">独立健康检查 / 独立切换</text>
+  </g>
+
+  <g>
+    <rect x="325" y="278" width="250" height="176" rx="10" fill="#dafbe1" stroke="#1a7f37"/>
+    <text x="450" y="302" text-anchor="middle" font-size="14" font-weight="700" fill="#1a7f37">出口 1</text>
+    <line x1="345" y1="312" x2="555" y2="312" stroke="#1a7f37" stroke-opacity="0.3"/>
+    <text x="345" y="334" font-size="12" fill="#1f2328">代理端口</text><text x="555" y="334" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">7929</text>
+    <text x="345" y="356" font-size="12" fill="#1f2328">TUN 设备</text><text x="555" y="356" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">svtun1</text>
+    <text x="345" y="378" font-size="12" fill="#1f2328">路由表</text><text x="555" y="378" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">101</text>
+    <text x="345" y="400" font-size="12" fill="#1f2328">openvpn</text><text x="555" y="400" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">× 1</text>
+    <rect x="345" y="414" width="210" height="26" rx="5" fill="#ffffff" stroke="#1a7f37" stroke-opacity="0.4"/>
+    <text x="450" y="431" text-anchor="middle" font-size="11" fill="#1a7f37">独立健康检查 / 独立切换</text>
+  </g>
+
+  <g>
+    <rect x="590" y="278" width="250" height="176" rx="10" fill="#f6f8fa" stroke="#8c959f" stroke-dasharray="5 4"/>
+    <text x="715" y="302" text-anchor="middle" font-size="14" font-weight="700" fill="#57606a">出口 N-1（最多 10）</text>
+    <line x1="610" y1="312" x2="820" y2="312" stroke="#8c959f" stroke-opacity="0.4"/>
+    <text x="610" y="334" font-size="12" fill="#1f2328">代理端口</text><text x="820" y="334" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">7928+N-1</text>
+    <text x="610" y="356" font-size="12" fill="#1f2328">TUN 设备</text><text x="820" y="356" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">svtunN-1</text>
+    <text x="610" y="378" font-size="12" fill="#1f2328">路由表</text><text x="820" y="378" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">100+N-1</text>
+    <text x="610" y="400" font-size="12" fill="#1f2328">openvpn</text><text x="820" y="400" text-anchor="end" font-size="12" font-weight="700" fill="#1f2328">× 1</text>
+    <rect x="610" y="414" width="210" height="26" rx="5" fill="#ffffff" stroke="#8c959f" stroke-opacity="0.6"/>
+    <text x="715" y="431" text-anchor="middle" font-size="11" fill="#57606a">独立健康检查 / 独立切换</text>
+  </g>
+
+  <path d="M 185 454 L 185 486" stroke="#1a7f37" stroke-width="1.6" fill="none"/>
+  <path d="M 450 454 L 450 486" stroke="#1a7f37" stroke-width="1.6" fill="none"/>
+  <path d="M 715 454 L 715 486" stroke="#8c959f" stroke-width="1.6" fill="none" stroke-dasharray="4 3"/>
+
+  <rect x="60" y="486" width="780" height="48" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="450" y="507" text-anchor="middle" font-size="13" font-weight="700" fill="#1f2328">VPNGate 公共节点（共享池，按延迟 / 国家 / IP 类型策略分配）</text>
+  <text x="450" y="524" text-anchor="middle" font-size="11" fill="#57606a">切换某个出口不会影响其余出口的隧道</text>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+  </defs>
+</svg>
