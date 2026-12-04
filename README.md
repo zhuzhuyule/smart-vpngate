@@ -1,5 +1,7 @@
 # Smart VPNGate 🌐
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/E1V62BT4K7)
+
 Bilingual: [中文](#中文) | [English](#english)
 
 ---
