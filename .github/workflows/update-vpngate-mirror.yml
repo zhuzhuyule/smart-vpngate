@@ -4,8 +4,9 @@ name: Update VPNGate mirror
 # 用途：官方域名被墙 / DNS 被污染时，VPS 仍能从这个镜像拉到节点列表。
 on:
   schedule:
-    # 避开整点和整刻的调度高峰，GitHub 在忙时会延迟定时任务
-    - cron: "7,22,37,52 * * * *"
+    # 每 6 小时第 17 分钟执行（每天 4 次）。该镜像是官方源被墙时的应急兜底，
+    # 无需高频触发，可大幅降低 Actions 运行量、Pages 部署次数与通知邮件噪音（约降 96%）。
+    - cron: "17 */6 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -18,28 +19,90 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: vpngate-pages-mirror
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 10
+    outputs:
+      should_deploy: ${{ steps.fetch.outputs.should_deploy }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v6
       - name: Fetch and validate VPNGate snapshot
-        run: python scripts/build_vpngate_mirror.py --output-dir _site
-      - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
+        id: fetch
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          args=(--output-dir _site --timeout 45 --retries 4 --retry-delay 5 --github-output "$GITHUB_OUTPUT")
+          if [ -n "$PAGES_BASE_URL" ]; then
+            meta_base="${PAGES_BASE_URL#https://}"
+            meta_base="${meta_base#http://}"
+            meta_base="${meta_base%/}"
+            args+=(--existing-meta-url "https://${meta_base}/vpngate.meta.json" --max-stale-hours 24)
+            if [ "$EVENT_NAME" = "schedule" ]; then
+              args+=(--allow-skip-if-fresh --skip-if-unchanged)
+            fi
+          fi
+          python scripts/build_vpngate_mirror.py "${args[@]}"
+          grep -q '^should_deploy=' "$GITHUB_OUTPUT"
+      - name: Upload Pages artifact
+        id: upload
+        if: steps.fetch.outputs.should_deploy == 'true'
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
+    steps:
+      - name: Wait for Pages artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          API_URL: ${{ github.api_url }}
+        run: |
+          url="${API_URL:-https://api.github.com}/repos/${REPO}/actions/runs/${RUN_ID}/artifacts?name=github-pages"
+          for i in $(seq 1 12); do
+            resp="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$url" || true)"
+            count="$(printf '%s' "$resp" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("total_count", 0))' 2>/dev/null || echo 0)"
+            if [ "$count" -ge 1 ]; then
+              echo "Pages artifact metadata visible (attempt ${i}, total_count=${count})."
+              exit 0
+            fi
+            echo "Waiting for Pages artifact metadata (attempt ${i}/12)..."
+            sleep 5
+          done
+          echo "::warning::Pages artifact metadata not yet visible via REST API after 60s; proceeding to deploy-pages."
       - name: Deploy GitHub Pages
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before retrying GitHub Pages deployment
+        if: steps.deployment.outcome == 'failure'
+        run: |
+          echo "::warning::Initial deploy-pages attempt failed; waiting 15s before retrying."
+          sleep 15
+      - name: Retry Deploy GitHub Pages
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
