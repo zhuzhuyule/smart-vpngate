@@ -26,7 +26,7 @@ DEFAULT_SOURCE = "https://www.vpngate.net/api/iphone/"
 DEFAULT_TIMEOUT = 45
 DEFAULT_RETRIES = 4
 DEFAULT_RETRY_DELAY = 5.0
-DEFAULT_MAX_STALE_HOURS = 12.0
+DEFAULT_MAX_STALE_HOURS = 24.0
 
 
 class TransientFetchError(RuntimeError):
@@ -107,6 +107,24 @@ def fetch_and_validate_with_retries(
     raise AssertionError("unreachable")
 
 
+def fetch_existing_mirror_meta(meta_url: str, timeout: int = 15) -> dict[str, Any]:
+    request = urllib.request.Request(
+        meta_url,
+        headers={
+            "User-Agent": "Smart-VPNGate-Mirror/1.1",
+            "Accept": "application/json,*/*",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read(65536 + 1)
+    if len(raw) > 65536:
+        raise ValueError("live mirror metadata exceeds size limit")
+    data = json.loads(raw.decode("utf-8", errors="strict"))
+    if not isinstance(data, dict):
+        raise ValueError("live mirror metadata is not a JSON object")
+    return data
+
+
 def is_existing_mirror_fresh(
     meta_url: str,
     max_stale_hours: float,
@@ -114,20 +132,7 @@ def is_existing_mirror_fresh(
     now: float | None = None,
 ) -> tuple[bool, str]:
     try:
-        request = urllib.request.Request(
-            meta_url,
-            headers={
-                "User-Agent": "Smart-VPNGate-Mirror/1.1",
-                "Accept": "application/json,*/*",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(65536 + 1)
-        if len(raw) > 65536:
-            return False, "live mirror metadata exceeds size limit"
-        data = json.loads(raw.decode("utf-8", errors="strict"))
-        if not isinstance(data, dict):
-            return False, "live mirror metadata is not a JSON object"
+        data = fetch_existing_mirror_meta(meta_url, timeout=timeout)
         row_count = int(data.get("row_count", 0))
         if row_count <= 0:
             return False, "live mirror metadata reports no valid rows"
@@ -142,6 +147,30 @@ def is_existing_mirror_fresh(
         )
     except Exception as exc:
         return False, f"unable to verify live mirror: {exc}"
+
+
+def is_snapshot_unchanged_and_recent(
+    meta_url: str,
+    sha256_hex: str,
+    max_age_hours: float,
+    timeout: int = 15,
+    now: float | None = None,
+) -> tuple[bool, str]:
+    try:
+        data = fetch_existing_mirror_meta(meta_url, timeout=timeout)
+        row_count = int(data.get("row_count", 0))
+        if row_count <= 0:
+            return False, "live mirror metadata reports no valid rows"
+        if str(data.get("sha256", "")) != sha256_hex:
+            return False, "snapshot changed or metadata refresh due"
+        generated_at = float(data["generated_at"])
+        current = time.time() if now is None else now
+        age_hours = (current - generated_at) / 3600.0
+        if -0.25 <= age_hours <= max_age_hours:
+            return True, f"snapshot sha256 unchanged and mirror is {age_hours:.2f}h old"
+        return False, "snapshot changed or metadata refresh due"
+    except Exception as exc:
+        return False, f"unable to compare live mirror metadata: {exc}"
 
 
 def write_github_output(path_str: str, key: str, value: str) -> None:
@@ -167,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--existing-meta-url", default="")
     parser.add_argument("--max-stale-hours", type=float, default=DEFAULT_MAX_STALE_HOURS)
     parser.add_argument("--allow-skip-if-fresh", action="store_true")
+    parser.add_argument("--skip-if-unchanged", action="store_true")
     parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args(argv)
 
@@ -191,6 +221,18 @@ def main(argv: list[str] | None = None) -> int:
         raise
 
     encoded = text.encode("utf-8")
+    sha256_hex = hashlib.sha256(encoded).hexdigest()
+    if args.skip_if_unchanged and args.existing_meta_url:
+        unchanged, reason = is_snapshot_unchanged_and_recent(
+            args.existing_meta_url,
+            sha256_hex,
+            max_age_hours=max(1.0, args.max_stale_hours / 2.0),
+        )
+        if unchanged:
+            print(f"[build_vpngate_mirror] skipping deployment: {reason}")
+            write_github_output(args.github_output, "should_deploy", "false")
+            return 0
+
     now = time.time()
     metadata = {
         "schema_version": 1,
@@ -199,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at_iso": datetime.fromtimestamp(now, timezone.utc).isoformat(),
         "row_count": summary["row_count"],
         "byte_count": summary["byte_count"],
-        "sha256": hashlib.sha256(encoded).hexdigest(),
+        "sha256": sha256_hex,
     }
 
     output_dir = Path(args.output_dir).resolve()

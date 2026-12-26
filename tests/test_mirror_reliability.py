@@ -320,6 +320,78 @@ class TestBuildVpngateMirror(unittest.TestCase):
                         ]
                     )
 
+    def test_schedule_skips_deploy_when_sha256_unchanged_and_recent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "_site"
+            gh_out = Path(tmp) / "gh_output.txt"
+            sha = bm.hashlib.sha256(VALID_CSV.encode("utf-8")).hexdigest()
+            meta = json.dumps(
+                {"generated_at": time.time() - 3600, "row_count": 1, "sha256": sha}
+            ).encode("utf-8")
+
+            def fake_urlopen(req, timeout=0):
+                if "meta.json" in req.full_url:
+                    return _FakeResponse(meta)
+                return _FakeResponse(VALID_CSV.encode("utf-8"))
+
+            with mock.patch.object(bm.urllib.request, "urlopen", side_effect=fake_urlopen):
+                rc = bm.main(
+                    [
+                        "--output-dir",
+                        str(out_dir),
+                        "--retries",
+                        "1",
+                        "--retry-delay",
+                        "0",
+                        "--skip-if-unchanged",
+                        "--existing-meta-url",
+                        "https://ofind.cn/smart-vpngate/vpngate.meta.json",
+                        "--max-stale-hours",
+                        "24",
+                        "--github-output",
+                        str(gh_out),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertFalse((out_dir / "vpngate.csv").exists())
+            self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "should_deploy=false")
+
+    def test_schedule_refreshes_deploy_when_sha256_unchanged_but_aging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "_site"
+            gh_out = Path(tmp) / "gh_output.txt"
+            sha = bm.hashlib.sha256(VALID_CSV.encode("utf-8")).hexdigest()
+            meta = json.dumps(
+                {"generated_at": time.time() - 14 * 3600, "row_count": 1, "sha256": sha}
+            ).encode("utf-8")
+
+            def fake_urlopen(req, timeout=0):
+                if "meta.json" in req.full_url:
+                    return _FakeResponse(meta)
+                return _FakeResponse(VALID_CSV.encode("utf-8"))
+
+            with mock.patch.object(bm.urllib.request, "urlopen", side_effect=fake_urlopen):
+                rc = bm.main(
+                    [
+                        "--output-dir",
+                        str(out_dir),
+                        "--retries",
+                        "1",
+                        "--retry-delay",
+                        "0",
+                        "--skip-if-unchanged",
+                        "--existing-meta-url",
+                        "https://ofind.cn/smart-vpngate/vpngate.meta.json",
+                        "--max-stale-hours",
+                        "24",
+                        "--github-output",
+                        str(gh_out),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_dir / "vpngate.csv").exists())
+            self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "should_deploy=true")
+
 
 class TestMirrorWorkflowContract(unittest.TestCase):
     def setUp(self):
@@ -355,6 +427,23 @@ class TestMirrorWorkflowContract(unittest.TestCase):
         self.assertIn("--timeout", build)
         self.assertGreaterEqual(bm.DEFAULT_RETRIES, 3)
         self.assertGreaterEqual(bm.DEFAULT_TIMEOUT, 30)
+
+    def test_schedule_is_low_frequency_to_prevent_notification_spam(self):
+        crons = re.findall(r"""cron:\s*["']([^"']+)["']""", self.workflow_text)
+        self.assertGreaterEqual(len(crons), 1)
+        for expr in crons:
+            fields = expr.split()
+            self.assertEqual(len(fields), 5, f"Unexpected cron expression: {expr}")
+            minute, hour, _dom, _month, _dow = fields
+            self.assertTrue(minute.isdigit(), f"Cron minute must run at most once per scheduled hour: {expr}")
+            self.assertNotEqual(hour, "*", f"Cron hour must not run every hour: {expr}")
+            if hour.startswith("*/"):
+                self.assertGreaterEqual(
+                    int(hour[2:]),
+                    4,
+                    f"Cron hour step must be at least 4 hours to avoid noise: {expr}",
+                )
+        self.assertGreaterEqual(bm.DEFAULT_MAX_STALE_HOURS, 24.0)
 
 
 class _MockHttpProxy:

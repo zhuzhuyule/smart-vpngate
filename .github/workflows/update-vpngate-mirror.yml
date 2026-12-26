@@ -4,8 +4,9 @@ name: Update VPNGate mirror
 # 用途：官方域名被墙 / DNS 被污染时，VPS 仍能从这个镜像拉到节点列表。
 on:
   schedule:
-    # 每小时第 17 分钟执行（避开整点/整刻高峰与高频限流）
-    - cron: "17 * * * *"
+    # 每 6 小时第 17 分钟执行（每天 4 次）。该镜像是官方源被墙时的应急兜底，
+    # 无需高频触发，可大幅降低 Actions 运行量、Pages 部署次数与通知邮件噪音（约降 96%）。
+    - cron: "17 */6 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -46,11 +47,14 @@ jobs:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           args=(--output-dir _site --timeout 45 --retries 4 --retry-delay 5 --github-output "$GITHUB_OUTPUT")
-          if [ "$EVENT_NAME" = "schedule" ] && [ -n "$PAGES_BASE_URL" ]; then
+          if [ -n "$PAGES_BASE_URL" ]; then
             meta_base="${PAGES_BASE_URL#https://}"
             meta_base="${meta_base#http://}"
             meta_base="${meta_base%/}"
-            args+=(--allow-skip-if-fresh --existing-meta-url "https://${meta_base}/vpngate.meta.json" --max-stale-hours 12)
+            args+=(--existing-meta-url "https://${meta_base}/vpngate.meta.json" --max-stale-hours 24)
+            if [ "$EVENT_NAME" = "schedule" ]; then
+              args+=(--allow-skip-if-fresh --skip-if-unchanged)
+            fi
           fi
           python scripts/build_vpngate_mirror.py "${args[@]}"
           grep -q '^should_deploy=' "$GITHUB_OUTPUT"
