@@ -153,11 +153,12 @@ BLACKLIST_FILE = DATA_DIR / "blacklist.json"
 
 # 节点源兜底链：官方 API(https → http) → 镜像(按顺序) → 本地缓存快照 → 仓库内置快照。
 # 镜像由本仓库的 Actions 定时抓取并发布到 GitHub Pages（见 .github/workflows/update-vpngate-mirror.yml）。
+# 优先走绑定自定义域名的直连 HTTPS（避免 github.io 301 跳转降级为明文 HTTP），github.io 保留为次级兜底。
 # 可用 VPNGATE_MIRROR_URL_1 / VPNGATE_MIRROR_URL_2 覆盖，置空即停用对应镜像。
 MIRROR_URLS: list[str] = []
 for _env_name, _default in (
-    ("VPNGATE_MIRROR_URL_1", "https://zhuzhuyule.github.io/smart-vpngate/vpngate.csv"),
-    ("VPNGATE_MIRROR_URL_2", ""),
+    ("VPNGATE_MIRROR_URL_1", "https://ofind.cn/smart-vpngate/vpngate.csv"),
+    ("VPNGATE_MIRROR_URL_2", "https://zhuzhuyule.github.io/smart-vpngate/vpngate.csv"),
 ):
     _value = os.environ.get(_env_name, _default).strip()
     if _value and _value not in MIRROR_URLS:
@@ -641,161 +642,207 @@ def read_socks5_connect_reply(sock: socket.socket) -> None:
 def format_host_port(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host and not host.startswith("[") else f"{host}:{port}"
 
-def fetch_api_text_via_proxy(url: str, ptype: str, phost: str, pport: int, use_ssl_verify: bool = True) -> str:
+def fetch_api_text_via_proxy(
+    url: str,
+    ptype: str,
+    phost: str,
+    pport: int,
+    use_ssl_verify: bool = True,
+    max_redirects: int = 5,
+) -> str:
     import socket
     import ssl
     import urllib.parse
 
-    parsed = urllib.parse.urlsplit(url)
-    domain = parsed.hostname or "www.vpngate.net"
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    is_https = parsed.scheme == "https"
-    path = parsed.path or "/"
-    if parsed.query:
-        path += "?" + parsed.query
-
-    is_ipv6 = ":" in phost
-    af = socket.AF_INET6 if is_ipv6 else socket.AF_INET
-    s = None
-    try:
-        s = socket.socket(af, socket.SOCK_STREAM)
-        s.settimeout(12)
-        s.connect((phost, pport))
-        proxy_user, proxy_pass = vpn_utils.get_upstream_proxy_auth()
-        if ptype == "socks":
-            # SOCKS5 Handshake
-            if proxy_user is not None:
-                s.sendall(b"\x05\x02\x00\x02")
-            else:
-                s.sendall(b"\x05\x01\x00")
-            resp = recv_exact_from_socket(s, 2)
-            if len(resp) < 2 or resp[0] != 5:
-                raise RuntimeError("SOCKS5 authentication failed or unsupported")
-            if resp[1] == 2:
-                if proxy_user is None:
-                    raise RuntimeError("SOCKS5 proxy requires username/password authentication")
-                user_bytes = proxy_user.encode("utf-8")
-                pass_bytes = (proxy_pass or "").encode("utf-8")
-                if len(user_bytes) > 255 or len(pass_bytes) > 255:
-                    raise RuntimeError("SOCKS5 proxy credentials are too long")
-                s.sendall(b"\x01" + bytes([len(user_bytes)]) + user_bytes + bytes([len(pass_bytes)]) + pass_bytes)
-                auth_resp = recv_exact_from_socket(s, 2)
-                if len(auth_resp) < 2 or auth_resp[1] != 0:
-                    raise RuntimeError("SOCKS5 username/password authentication failed")
-            elif resp[1] != 0:
-                raise RuntimeError("SOCKS5 authentication method unsupported")
-            # SOCKS5 Connect
-            atyp, addr_bytes = socks5_address_bytes(domain)
-            req = b"\x05\x01\x00" + bytes([atyp]) + addr_bytes + port.to_bytes(2, 'big')
-            s.sendall(req)
-            read_socks5_connect_reply(s)
-            # If HTTPS, wrap socket with SSL
-            if is_https:
-                ctx = ssl.create_default_context() if use_ssl_verify else ssl._create_unverified_context()
-                s = ctx.wrap_socket(s, server_hostname=domain)
-        else: # http proxy
-            if is_https:
-                # HTTP CONNECT tunnel
-                authority = format_host_port(domain, port)
-                auth_header = proxy_basic_auth_header(proxy_user, proxy_pass or "") if proxy_user is not None else ""
-                req_str = f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Mozilla/5.0 vpngate-openvpn-manager/2.0\r\n{auth_header}Proxy-Connection: Keep-Alive\r\n\r\n"
-                s.sendall(req_str.encode('ascii'))
-                resp = read_http_response_head(s)
-                status_line = resp.split(b"\r\n", 1)[0].decode("utf-8", errors="replace")
-                status_parts = status_line.split()
-                status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 0
-                if status_code != 200:
-                    raise RuntimeError(f"HTTP CONNECT tunnel failed: {status_line}")
-                # Wrap socket with SSL
-                ctx = ssl.create_default_context() if use_ssl_verify else ssl._create_unverified_context()
-                s = ctx.wrap_socket(s, server_hostname=domain)
-            else:
-                # Direct HTTP request through proxy: request URI must be absolute
-                pass
-
-        # Send HTTP GET request
-        if ptype == "http" and not is_https:
-            request_uri = url
+    max_resp_bytes = (
+        getattr(snapshot_utils, "MAX_SNAPSHOT_BYTES", 12 * 1024 * 1024)
+        if snapshot_utils
+        else 12 * 1024 * 1024
+    ) + 65536
+    current_url = url
+    for hop in range(max_redirects + 1):
+        parsed = urllib.parse.urlsplit(current_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise RuntimeError(f"Unsupported URL: {current_url}")
+        domain = parsed.hostname
+        is_https = parsed.scheme == "https"
+        default_port = 443 if is_https else 80
+        port = parsed.port or default_port
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        if port != default_port:
+            host_header = format_host_port(domain, port)
+        elif ":" in domain and not domain.startswith("["):
+            host_header = f"[{domain}]"
         else:
-            request_uri = path
-            
-        req_headers = (
-            f"GET {request_uri} HTTP/1.1\r\n"
-            f"Host: {domain}\r\n"
-            f"User-Agent: Mozilla/5.0 vpngate-openvpn-manager/2.0\r\n"
-            f"Accept: text/plain,*/*\r\n"
-            f"{proxy_basic_auth_header(proxy_user, proxy_pass or '') if ptype == 'http' and not is_https and proxy_user is not None else ''}"
-            f"Connection: close\r\n\r\n"
-        )
-        s.sendall(req_headers.encode('utf-8'))
+            host_header = domain
 
-        # Read response
-        response_data = b""
-        while True:
-            chunk = s.recv(4096)
-            if not chunk:
-                break
-            response_data += chunk
-            if len(response_data) > 10 * 1024 * 1024: # max 10MB safety guard
-                break
-    finally:
-        if s is not None:
-            try:
-                s.close()
-            except Exception:
-                pass
-
-    # Parse HTTP response
-    header_end = response_data.find(b"\r\n\r\n")
-    if header_end == -1:
-        raise RuntimeError("Invalid HTTP response format")
-    
-    headers_part = response_data[:header_end].decode('utf-8', errors='replace')
-    body_part = response_data[header_end+4:]
-
-    # Check for HTTP status code
-    lines = headers_part.splitlines()
-    if not lines:
-        raise RuntimeError("Empty response headers")
-    status_line = lines[0]
-    status_parts = status_line.split()
-    if len(status_parts) >= 2:
+        is_ipv6 = ":" in phost
+        af = socket.AF_INET6 if is_ipv6 else socket.AF_INET
+        s = None
         try:
-            status_code = int(status_parts[1])
-            if status_code != 200:
-                raise RuntimeError(f"HTTP Server returned status {status_code}: {status_line}")
-        except ValueError:
-            pass
+            s = socket.socket(af, socket.SOCK_STREAM)
+            s.settimeout(12)
+            s.connect((phost, pport))
+            proxy_user, proxy_pass = vpn_utils.get_upstream_proxy_auth()
+            if ptype == "socks":
+                # SOCKS5 Handshake
+                if proxy_user is not None:
+                    s.sendall(b"\x05\x02\x00\x02")
+                else:
+                    s.sendall(b"\x05\x01\x00")
+                resp = recv_exact_from_socket(s, 2)
+                if len(resp) < 2 or resp[0] != 5:
+                    raise RuntimeError("SOCKS5 authentication failed or unsupported")
+                if resp[1] == 2:
+                    if proxy_user is None:
+                        raise RuntimeError("SOCKS5 proxy requires username/password authentication")
+                    user_bytes = proxy_user.encode("utf-8")
+                    pass_bytes = (proxy_pass or "").encode("utf-8")
+                    if len(user_bytes) > 255 or len(pass_bytes) > 255:
+                        raise RuntimeError("SOCKS5 proxy credentials are too long")
+                    s.sendall(b"\x01" + bytes([len(user_bytes)]) + user_bytes + bytes([len(pass_bytes)]) + pass_bytes)
+                    auth_resp = recv_exact_from_socket(s, 2)
+                    if len(auth_resp) < 2 or auth_resp[1] != 0:
+                        raise RuntimeError("SOCKS5 username/password authentication failed")
+                elif resp[1] != 0:
+                    raise RuntimeError("SOCKS5 authentication method unsupported")
+                # SOCKS5 Connect
+                atyp, addr_bytes = socks5_address_bytes(domain)
+                req = b"\x05\x01\x00" + bytes([atyp]) + addr_bytes + port.to_bytes(2, 'big')
+                s.sendall(req)
+                read_socks5_connect_reply(s)
+                # If HTTPS, wrap socket with SSL
+                if is_https:
+                    ctx = ssl.create_default_context() if use_ssl_verify else ssl._create_unverified_context()
+                    s = ctx.wrap_socket(s, server_hostname=domain)
+            else: # http proxy
+                if is_https:
+                    # HTTP CONNECT tunnel
+                    authority = format_host_port(domain, port)
+                    auth_header = proxy_basic_auth_header(proxy_user, proxy_pass or "") if proxy_user is not None else ""
+                    req_str = f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Mozilla/5.0 vpngate-openvpn-manager/2.0\r\n{auth_header}Proxy-Connection: Keep-Alive\r\n\r\n"
+                    s.sendall(req_str.encode('ascii'))
+                    resp = read_http_response_head(s)
+                    status_line = resp.split(b"\r\n", 1)[0].decode("utf-8", errors="replace")
+                    status_parts = status_line.split()
+                    status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 0
+                    if status_code != 200:
+                        raise RuntimeError(f"HTTP CONNECT tunnel failed: {status_line}")
+                    # Wrap socket with SSL
+                    ctx = ssl.create_default_context() if use_ssl_verify else ssl._create_unverified_context()
+                    s = ctx.wrap_socket(s, server_hostname=domain)
+                else:
+                    # Direct HTTP request through proxy: request URI must be absolute
+                    pass
 
-    # Handle chunked transfer encoding
-    is_chunked = False
-    for line in lines[1:]:
-        if ":" in line:
-            k, v = line.split(":", 1)
-            if k.strip().lower() == "transfer-encoding" and "chunked" in v.lower():
-                is_chunked = True
-                break
+            # Send HTTP GET request
+            if ptype == "http" and not is_https:
+                request_uri = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
+            else:
+                request_uri = path
 
-    if is_chunked:
-        decoded = b""
-        idx = 0
-        while idx < len(body_part):
-            c_end = body_part.find(b"\r\n", idx)
-            if c_end == -1:
-                break
-            chunk_size_str = body_part[idx:c_end].split(b";")[0].strip()
+            req_headers = (
+                f"GET {request_uri} HTTP/1.1\r\n"
+                f"Host: {host_header}\r\n"
+                f"User-Agent: Mozilla/5.0 vpngate-openvpn-manager/2.0\r\n"
+                f"Accept: text/plain,*/*\r\n"
+                f"{proxy_basic_auth_header(proxy_user, proxy_pass or '') if ptype == 'http' and not is_https and proxy_user is not None else ''}"
+                f"Connection: close\r\n\r\n"
+            )
+            s.sendall(req_headers.encode('utf-8'))
+
+            # Read response
+            response_data = b""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                response_data += chunk
+                if len(response_data) > max_resp_bytes:
+                    break
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+        # Parse HTTP response
+        header_end = response_data.find(b"\r\n\r\n")
+        if header_end == -1:
+            raise RuntimeError("Invalid HTTP response format")
+
+        headers_part = response_data[:header_end].decode('utf-8', errors='replace')
+        body_part = response_data[header_end+4:]
+
+        # Check for HTTP status code
+        lines = headers_part.splitlines()
+        if not lines:
+            raise RuntimeError("Empty response headers")
+        status_line = lines[0]
+        status_parts = status_line.split()
+        status_code = 0
+        if len(status_parts) >= 2:
             try:
-                chunk_size = int(chunk_size_str, 16)
+                status_code = int(status_parts[1])
             except ValueError:
-                break
-            if chunk_size == 0:
-                break
-            idx = c_end + 2
-            decoded += body_part[idx : idx + chunk_size]
-            idx += chunk_size + 2
-        body_part = decoded
+                status_code = 0
 
-    return body_part.decode('utf-8', errors='replace')
+        if status_code in (301, 302, 303, 307, 308):
+            location = ""
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    if k.strip().lower() == "location":
+                        location = v.strip()
+                        break
+            if not location:
+                raise RuntimeError(f"HTTP redirect status {status_code} missing Location header")
+            if hop >= max_redirects:
+                raise RuntimeError(f"Too many HTTP redirects (>{max_redirects})")
+            next_url = urllib.parse.urljoin(current_url, location)
+            next_parsed = urllib.parse.urlsplit(next_url)
+            if next_parsed.scheme not in ("http", "https") or not next_parsed.hostname:
+                raise RuntimeError(f"Unsupported redirect URL: {next_url}")
+            current_url = next_url
+            continue
+
+        if status_code and status_code != 200:
+            raise RuntimeError(f"HTTP Server returned status {status_code}: {status_line}")
+
+        # Handle chunked transfer encoding
+        is_chunked = False
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                if k.strip().lower() == "transfer-encoding" and "chunked" in v.lower():
+                    is_chunked = True
+                    break
+
+        if is_chunked:
+            decoded = b""
+            idx = 0
+            while idx < len(body_part):
+                c_end = body_part.find(b"\r\n", idx)
+                if c_end == -1:
+                    break
+                chunk_size_str = body_part[idx:c_end].split(b";")[0].strip()
+                try:
+                    chunk_size = int(chunk_size_str, 16)
+                except ValueError:
+                    break
+                if chunk_size == 0:
+                    break
+                idx = c_end + 2
+                decoded += body_part[idx : idx + chunk_size]
+                idx += chunk_size + 2
+            body_part = decoded
+
+        return body_part.decode('utf-8', errors='replace')
+
+    raise RuntimeError(f"Too many HTTP redirects (>{max_redirects})")
 
 def fetch_api_text(url: str | None = None, use_ssl_verify: bool = True) -> str:
     if url is None:
